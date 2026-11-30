@@ -64,7 +64,11 @@
 #include <cstdint>
 #include <locale>
 #include <iomanip>
-
+#include <cstdlib>
+#include <iterator>
+#include <limits>
+#include <stdexcept>
+#include <utility>
 
 
 /*  Wiezenbaum wrote ELIZA in a language called MAD-SLIP.
@@ -166,6 +170,7 @@ void test_func()
 template<typename T>
 auto pop_front(T & container)
 {
+    assert(!container.empty());
     auto v(container.front());
     container.pop_front();
     return v;
@@ -176,6 +181,7 @@ auto pop_front(T & container)
 template<>
 auto pop_front(std::string & container)
 {
+    assert(!container.empty());
     auto v(container.front());
     container.erase(0, 1);
     return v;
@@ -380,7 +386,7 @@ std::u32string utf8_to_utf32(const std::string & utf8_string)
 
 
 // return the given UTF-32 code point as a UTF-8 encoded string
-std::string utf32_to_utf8(uint32_t c32)
+std::string utf32_to_utf8(const uint32_t c32)
 {
     std::string result;
     if (c32 <= 0x7F) {
@@ -412,20 +418,30 @@ std::string utf32_to_utf8(uint32_t c32)
 // code point is returned unchanged.
 // Works only for characters, upper and lower, that are represented by a
 // single code point.
-uint32_t uppercase_utf32(uint32_t c32)
+uint32_t uppercase_utf32(const uint32_t c32)
 {
+    if (c32 < 0x80) {
+        // ASCII is likely to be common, and is special case that can be done quickly
+        if ('a' <= c32 and c32 <= 'z')
+            return c32 - 0x20;
+        return c32;
+    }
+
     // From Unicode 16.0.0 table https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt
     // Accessed 25 November 2026.
     constexpr uint32_t lower_upper[] =
     {
         // Pairs of lowercase and corresponding uppercase code points, sorted by lowercase code point.
-        0x000061, 0x000041,    0x000062, 0x000042,    0x000063, 0x000043,    0x000064, 0x000044,
+
+      /*0x000061, 0x000041,    0x000062, 0x000042,    0x000063, 0x000043,    0x000064, 0x000044,
         0x000065, 0x000045,    0x000066, 0x000046,    0x000067, 0x000047,    0x000068, 0x000048,
         0x000069, 0x000049,    0x00006A, 0x00004A,    0x00006B, 0x00004B,    0x00006C, 0x00004C,
         0x00006D, 0x00004D,    0x00006E, 0x00004E,    0x00006F, 0x00004F,    0x000070, 0x000050,
         0x000071, 0x000051,    0x000072, 0x000052,    0x000073, 0x000053,    0x000074, 0x000054,
         0x000075, 0x000055,    0x000076, 0x000056,    0x000077, 0x000057,    0x000078, 0x000058,
-        0x000079, 0x000059,    0x00007A, 0x00005A,    0x0000B5, 0x00039C,    0x0000E0, 0x0000C0,
+        0x000079, 0x000059,    0x00007A, 0x00005A, - see ASCII special case above */
+
+                                                      0x0000B5, 0x00039C,    0x0000E0, 0x0000C0,
         0x0000E1, 0x0000C1,    0x0000E2, 0x0000C2,    0x0000E3, 0x0000C3,    0x0000E4, 0x0000C4,
         0x0000E5, 0x0000C5,    0x0000E6, 0x0000C6,    0x0000E7, 0x0000C7,    0x0000E8, 0x0000C8,
         0x0000E9, 0x0000C9,    0x0000EA, 0x0000CA,    0x0000EB, 0x0000CB,    0x0000EC, 0x0000CC,
@@ -797,6 +813,7 @@ uint32_t uppercase_utf32(uint32_t c32)
     size_t right = std::size(lower_upper) / 2;
 
     while (left < right) {
+        // look for c32 in the half-open range of indices [left, right)
         const size_t mid = left + (right - left) / 2;
         const uint32_t lower = lower_upper[mid * 2];
 
@@ -1017,30 +1034,44 @@ DEF_TEST_FUNC(eliza_uppercase_test)
 
 // return numeric value of given s or -1
 // e.g. to_int("2") -> 2, to_int("two") -> -1
-int to_int(const std::string & s)
+int to_int(std::string_view s)
 {
-    int result = 0;
-    for (auto c : s) {
-        if (std::isdigit(c))
-            result = 10 * result + c - '0';
-        else
+    if (s.empty())
+        return -1;
+
+    for (char c : s)
+        if (c < '0' or c > '9')
             return -1;
-    }
+
+    int result = 0;
+    const auto [end_ptr, error_code] =
+        std::from_chars(s.data(), s.data() + s.size(), result);
+
+    // If the number is out of range, or anything else is wrong,
+    // just return -1 "not a number."
+    if (error_code != std::errc{} or end_ptr != s.data() + s.size())
+        return -1;
+
     return result;
 }
-
 
 DEF_TEST_FUNC(to_int_test)
 {
     TEST_EQUAL(to_int("0"), 0);
     TEST_EQUAL(to_int("1"), 1);
     TEST_EQUAL(to_int("2023"), 2023);
+
+    TEST_EQUAL(to_int(""), -1);
     TEST_EQUAL(to_int("-42"), -1);
     TEST_EQUAL(to_int("int"), -1);
+
+    static_assert(std::numeric_limits<int>::max() == 2147483647);
+    TEST_EQUAL(to_int("2147483647"), 2147483647);
+    TEST_EQUAL(to_int("2147483648"), -1);
 }
 
 
-const std::string tag_six_char_matching_behavior{"USE_SIX_CHAR_MATCHING_BEHAVIOR"};
+#define TAG_SIX_CHAR_MATCHING_BEHAVIOR "USE_SIX_CHAR_MATCHING_BEHAVIOR"
 
 // e.g. inlist("DEPRESSED", "(*SAD HAPPY DEPRESSED)") -> true
 // e.g. inlist("FATHER", "(/FAMILY)") -> true (assuming tags("FAMILY") -> "... FATHER ...")
@@ -1049,8 +1080,8 @@ bool inlist(const std::string & word, std::string wordlist, const tagmap & tags)
     assert(!word.empty());
 
     auto six_char_matching_behavior = [&]() { // return true iff behavior enabled
-        const auto t = tags.find(tag_six_char_matching_behavior);
-        return t != tags.end() and t->second == stringlist{tag_six_char_matching_behavior};
+        const auto t = tags.find(TAG_SIX_CHAR_MATCHING_BEHAVIOR);
+        return t != tags.end() and t->second == stringlist{TAG_SIX_CHAR_MATCHING_BEHAVIOR};
     };
 
     if (wordlist.back() == ')')
@@ -1205,7 +1236,7 @@ DEF_TEST_FUNC(inlist_test)
     TEST_EQUAL(inlist("FUL",        "(*HAPPY ELATED EXCITED GOOD WONDERFUL)", tags), false);
     TEST_EQUAL(inlist("D",          "(*HAPPY ELATED EXCITED GOOD WONDERFUL)", tags), false);
 
-    tags[tag_six_char_matching_behavior] = {tag_six_char_matching_behavior};
+    tags[TAG_SIX_CHAR_MATCHING_BEHAVIOR] = {TAG_SIX_CHAR_MATCHING_BEHAVIOR};
     TEST_EQUAL(inlist("WONDER",     "(*HAPPY ELATED EXCITED GOOD WONDERFUL)", tags), true);
     TEST_EQUAL(inlist("FUL",        "(*HAPPY ELATED EXCITED GOOD WONDERFUL)", tags), true);
     TEST_EQUAL(inlist("D",          "(*HAPPY ELATED EXCITED GOOD WONDERFUL)", tags), true);
@@ -1236,7 +1267,7 @@ bool match(const tagmap & tags, stringlist pattern, stringlist words, stringlist
         return words.empty();
 
     auto patword = pop_front(pattern);
-    int n = to_int(patword);
+    const int n = to_int(patword);
     if (n < 0) { // patword is e.g. "ARE" or "(*SAD HAPPY DEPRESSED)"
         if (words.empty())
             return false; // patword cannot match nothing
@@ -2961,6 +2992,12 @@ public:
         if (keyword != keyword_)
             return;
 
+        if (words.empty()) {
+            trace_ << trace_prefix
+                   << "cannot form new memory: input is empty so cannot select MEMORY rule\n";
+            return;
+        }
+
         // JW says rules are selected at random [page 41 (f)]
         // But the ELIZA code shows that rules are actually selected via a HASH
         // function on the last word of the user's input text.
@@ -2970,9 +3007,9 @@ public:
         stringlist constituents;
         if (!match(tags, transformation.decomposition, words, constituents)) {
             trace_ << trace_prefix
-                 << "cannot form new memory: decomposition pattern ("
-                 << join(transformation.decomposition)
-                 << ") does not match user text\n";
+                   << "cannot form new memory: decomposition pattern ("
+                   << join(transformation.decomposition)
+                   << ") does not match user text\n";
             return;
         }
 
@@ -3312,10 +3349,11 @@ public:
     virtual void unknown_key(const std::string & /*keyword*/, bool /*use_nomatch_msg*/) = 0;
     virtual void decomp_failed(bool /*use_nomatch_msg*/) = 0;
     virtual void newkey_failed(const std::string & /*response_source*/) = 0;
+    virtual void transformation_limit(size_t /*limit*/) = 0;
     virtual void transform(const std::string & /*text*/, const std::string & /*script*/) = 0;
     virtual void memory_stack(const std::string & /*text*/) = 0;
     virtual void pre_transform(const std::string & /*keyword*/, const stringlist & /*words*/) = 0;
-    virtual void using_none(const std::string & /*script*/) = 0;
+    virtual void using_none(const std::string & /*script*/, bool /*success*/) = 0;
 };
 
 tracer::~tracer() = default;
@@ -3337,10 +3375,11 @@ public:
     virtual void unknown_key(const std::string & /*keyword*/, bool /*use_nomatch_msg*/) {}
     virtual void decomp_failed(bool /*use_nomatch_msg*/) {}
     virtual void newkey_failed(const std::string & /*response_source*/) {}
+    virtual void transformation_limit(size_t /*limit*/) {}
     virtual void transform(const std::string & /*text*/, const std::string & /*script*/) {}
     virtual void memory_stack(const std::string & /*text*/) {}
     virtual void pre_transform(const std::string & /*keyword*/, const stringlist & /*words*/) {}
-    virtual void using_none(const std::string & /*script*/) {}
+    virtual void using_none(const std::string & /*script*/, bool /*success*/) {}
 };
 
 
@@ -3442,6 +3481,9 @@ public:
     virtual void newkey_failed(const std::string & response_source) {
         trace_ << trace_prefix << "keyword stack is empty; response is a " << response_source << " message\n";
     }
+    virtual void transformation_limit(size_t limit) {
+        trace_ << trace_prefix << "transformation limit reached before response completed (*maxtran " << limit << ")\n";
+    }
     virtual void transform(const std::string & t, const std::string & s) {
         trace_ << t;
         script_ << s;
@@ -3449,8 +3491,14 @@ public:
     virtual void memory_stack(const std::string & t) {
         trace_ << t;
     }
-    virtual void using_none(const std::string & s) {
-        trace_ << trace_prefix << "response is the next remark from the NONE rule\n";
+    virtual void using_none(const std::string & s, bool success) {
+        if (success)
+            trace_ << trace_prefix << "response is the next remark from the NONE rule\n";
+        else {
+            trace_
+                << trace_prefix << "response should be the next remark from the NONE rule, but the\n"
+                << trace_prefix << "  NONE rule failed - response is the built-in NOMACH[LIMIT] message\n";
+        }
         script_ << s;
     }
 
@@ -3495,6 +3543,10 @@ public:
 
     void set_on_newkey_fail_use_none(bool f) { on_newkey_fail_use_none_ = f; }
     //void set_use_limit(bool f) { limit_ = 2; }
+
+    constexpr static size_t default_transformation_limit{ 500 };
+    void set_transformation_limit(size_t transformation_limit) { transformation_limit_ = transformation_limit; }
+    size_t transformation_limit() const { return transformation_limit_; }
 
     void set_delimeters(const stringlist & delims)
     {
@@ -3588,6 +3640,7 @@ public:
 
         // the keystack contains all keywords that occur in the given 'input';
         // apply transformation associated with the top keyword [page 39 (d)]
+        size_t transformation_count = 0;
         while (!keystack.empty()) {
             const std::string top_keyword = pop_front(keystack);
             trace_->pre_transform(top_keyword, words);
@@ -3601,6 +3654,11 @@ public:
                 break; // (use NONE message)
             }
             auto rule = r->second;
+
+            if (transformation_limit_ and transformation_count++ > transformation_limit_) {
+                trace_->transformation_limit(transformation_limit_);
+                return "--transformation limit reached (set with *maxtran)--";
+            }
 
             // try to lay down a memory for future use
             mem_rule_->create_memory(top_keyword, words, tags_);
@@ -3647,9 +3705,11 @@ public:
         // last resort: the NONE rule never fails to produce a response [page 41 (d)]
         auto none_rule = get_rule<rule_keyword>(rules_, elizalogic::special_rule_none);
         std::string discard;
-        none_rule->apply_transformation(words, tags_, discard);
-        trace_->using_none(none_rule->to_string());
-        return join(words);
+        const auto act = none_rule->apply_transformation(words, tags_, discard);
+        trace_->using_none(none_rule->to_string(), act == rule_base::action::complete);
+        if (act == rule_base::action::complete)
+            return join(words);
+        return nomatch_msgs_[limit_ - 1];
     }
     //////////////////////////////// end ////////////////////////////////
 
@@ -3699,6 +3759,9 @@ private:
     // by default ELIZA's thought processes are discarded
     null_tracer nulltr_;
     tracer * trace_{ &nulltr_ };
+
+    // maximum number of transformations applied before giving up
+    size_t transformation_limit_{ default_transformation_limit };
 
     // eliza isn't copyable because various members aren't copyable
     eliza(const eliza &) = delete;
@@ -5359,6 +5422,83 @@ DEF_TEST_FUNC(script_test)
     TEST_EQUAL(status, "success");
     status = read_script("()\n(NONE\n((0)()))\r\n(MEMORY KEY(0 = A)(0 = B)(0 = C)(0 = D))\n(KEY((0)(=K4))\n(=K))\n(K4=KEY((0)(HELLO)))");
     TEST_EQUAL(status, "Script error on line 6: '=K' referenced keyword does not exist");
+}
+
+
+DEF_TEST_FUNC(test_empty_memory_input_bug_segmentation_fault)
+{
+    // Regression test for segmentation fault in rule_memory::create_memory().
+
+    const char * script_text =
+        "()\n"
+        "(A\n"
+        "    ((0)\n"
+        "        (PRE () (=B))))\n" // PRE transforms input into an empty list and then invokes B
+        "(B\n"
+        "    ((0)\n"
+        "        (OK)))\n"
+        "(NONE\n"
+        "    ((0)\n"
+        "        (NONE)))\n"
+
+        // B is the keyword that generates memories, but the input is empty if
+        // B was invoked by the PRE rule in A, so there is no last word to hash
+        // for the index into the four memory transformations
+        "(MEMORY B\n"
+        "    (0 = 1)\n"
+        "    (0 = 1)\n"
+        "    (0 = 1)\n"
+        "    (0 = 1))\n";
+
+
+    elizascript::script s;
+    elizascript::read(script_text, s);
+    elizalogic::eliza eliza(s.rules, s.mem_rule);
+    TEST_EQUAL(eliza.response("A"), "OK");
+}
+
+
+DEF_TEST_FUNC(test_max_transformations)
+{
+    // Regression test for segmentation fault in rule_memory::create_memory().
+
+    const char * script_text =
+        "()\n"
+
+        // unless a transformation limit is set, A invokes A, forever
+        "(A (=A))\n"
+
+        // unless a transformation limit is set, B invokes B, forever
+        "(B\n"
+        "    ((0)\n"
+        "        (PRE (X) (=B))))\n"
+
+        // unless a transformation limit is set, C invokes D, D invokes C,... forever
+        "(C\n"
+        "    ((0)\n"
+        "        (PRE (Y) (=D))))\n"
+        "(D\n"
+        "    ((0)\n"
+        "        (PRE (Z) (=C))))\n"
+
+        "(NONE\n"
+        "    ((0)\n"
+        "        (NONE)))\n"
+
+        "(MEMORY B\n"
+        "    (0 = 1)\n"
+        "    (0 = 1)\n"
+        "    (0 = 1)\n"
+        "    (0 = 1))\n";
+
+
+    elizascript::script s;
+    elizascript::read(script_text, s);
+    elizalogic::eliza eliza(s.rules, s.mem_rule);
+    eliza.set_transformation_limit(50);
+    TEST_EQUAL(eliza.response("A"), "--transformation limit reached (set with *maxtran)--");
+    TEST_EQUAL(eliza.response("B"), "--transformation limit reached (set with *maxtran)--");
+    TEST_EQUAL(eliza.response("C"), "--transformation limit reached (set with *maxtran)--");
 }
 
 
@@ -8665,6 +8805,11 @@ int main(int argc, const char * argv[])
            "  *help           show this list of commands\n"
            "  *key            show all keywords in the current script (with precedence)\n"
            "  *key KEYWORD    show the transformation rule for the given KEYWORD\n"
+           "  *maxtran        show the current maximum number of transformations allowed\n"
+           "  *maxtran N      set the maximum number of transformations (default "
+                              + std::to_string(elizalogic::eliza::default_transformation_limit)
+                              + "),\n"
+           "                  0 means no limit (for limiting Turing machine operation)\n"
            "  *traceoff       turn off tracing\n"
            "  *traceon        turn on tracing; enter '*' after any exchange to see trace\n"
            "  *traceauto      turn on tracing; trace shown after every exchange\n"
@@ -8851,6 +8996,19 @@ int main(int argc, const char * argv[])
                     trace.clear();
                     traceauto = false;
                     std::cout << "tracing PRE enabled\n";
+                }
+                else if (command == "*MAXTRAN") {
+                    if (cmd_line.size() == 2) {
+                        const int n = elizalogic::to_int(cmd_line[1]);
+                        if (n < 0)
+                            std::cout << "invalid number; e.g. '*maxtran 500' limits ELIZA to 500 transformations";
+                        else
+                            eliza.set_transformation_limit(n);
+                    }
+                    std::cout << eliza.transformation_limit();
+                    if (eliza.transformation_limit() == 0)
+                        std::cout << " (unlimited transformations)";
+                    std::cout << "\n";
                 }
                 else if (command == "*CACM") {
                     std::cout <<
